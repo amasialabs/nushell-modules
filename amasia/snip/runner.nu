@@ -442,8 +442,18 @@ export def "run" [
   # Pass current library paths to subprocess. The env var form of
   # NU_LIB_DIRS is deprecated in favor of the const, so it may be absent.
   let lib_dirs = ($env.NU_LIB_DIRS? | default [] | str join (char record_sep))
+  # Suppress the child's "terminated by signal" report so Ctrl-C on
+  # long-running snippets (tails, watches) stops cleanly; the parent
+  # shell's own interrupt handling already ends the loop quietly.
+  # Also forward the parent's live table rendering settings: the child
+  # `nu -c` does not load the user's config.nu, so without this snippets
+  # render tables with default borders regardless of the user's config.
+  let prelude = (
+    "$env.config.display_errors.termination_signal = false" + (char nl)
+    + "$env.config.table = " + ($env.config.table | to nuon)
+  )
   for $cmd in $snip.commands {
-    nu -I $lib_dirs -c $cmd
+    nu -I $lib_dirs -c ($prelude + (char nl) + $cmd)
   }
 }
 
