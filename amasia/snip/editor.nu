@@ -1,68 +1,15 @@
 # amasia/snip/editor.nu - snippet authoring commands
 
-use storage.nu [list-sources save-snip-sources snip-source-path validate-source-records]
+use storage.nu [list-sources save-snip-sources snip-source-path validate-source-records save-source-records]
 use history.nu [commit-changes make-commit-message]
 use params.nu [parse-placeholders]
 
-def nuon-string [s: string] {
-  # Use to nuon for proper escaping, then strip list brackets
-  [ $s ]
-  | to nuon --indent 0
-  | str trim
-  | str replace --regex '^\[\s*' ''
-  | str replace --regex '\s*\]$' ''
-  | str trim
-}
-
-def format-snippet-entry [e: record] {
-  let nm = ($e.name | into string)
-  let name_part = (nuon-string $nm)
-
-  let has_desc = ($e | columns | any {|c| $c == "description" })
-  let desc_line = if $has_desc {
-    let dv = $e.description
-    let dd = ($dv | describe)
-    let dv_str = if $dd == "string" {
-      nuon-string $dv
-    } else if ($dd | str starts-with "list<string") {
-      nuon-string ($dv | str join " ")
-    } else {
-      nuon-string ($dv | into string)
-    }
-    $"    description: ($dv_str)"
-  } else { "" }
-
-  let cmds = ($e.commands | each {|c| $c | into string })
-  mut lines = []
-  $lines = ($lines | append "  {")
-  $lines = ($lines | append $"    name: ($name_part)")
-  if ($desc_line | str length) > 0 {
-    $lines = ($lines | append $desc_line)
+# Digits-only names would be shadowed by row-index lookup in run/show/rm,
+# so reject them at creation time.
+def check-snippet-name [name: string] {
+  if ($name =~ '^\d+$') {
+    error make { msg: $"Snippet name '($name)' must not be digits-only: numeric targets are treated as row indexes" }
   }
-  $lines = ($lines | append "    commands: [")
-  for $cmd in $cmds {
-    $lines = ($lines | append $"      (nuon-string $cmd)")
-  }
-  $lines = ($lines | append "    ]")
-
-  # Include parameters if they exist
-  let has_params = ($e | columns | any {|c| $c == "parameters" })
-  if $has_params {
-    let params_nuon = ($e.parameters | to nuon)
-    $lines = ($lines | append $"    parameters: ($params_nuon)")
-  }
-
-  $lines = ($lines | append "  }")
-  $lines | str join "\n"
-}
-
-def format-snippets-nuon [entries: list<record>] {
-  mut parts = ["["]
-  for $e in $entries {
-    $parts = ($parts | append (format-snippet-entry $e))
-  }
-  $parts = ($parts | append "]")
-  $parts | str join "\n"
 }
 
 # Create a new snippet
@@ -84,6 +31,7 @@ export def --env "new" [
   if ($trimmed_name | str length) == 0 {
     error make { msg: "Snippet name must not be empty" }
   }
+  check-snippet-name $trimmed_name
 
   # Get commands from positional args after name (string(s) or a single list), or stdin
   let raw_commands = if (not ($positional_commands | is-empty)) {
@@ -203,6 +151,7 @@ export def --env "new" [
     if (not $is_table and not $is_list) {
       error make { msg: $"Snippet file ($target_path) must contain a list of records." }
     }
+    validate-source-records $parsed $target.name $target_path
 
     for $row in $parsed {
       $entries = ($entries | append $row)
@@ -220,8 +169,7 @@ export def --env "new" [
 
   $entries = ($entries | append $new_entry)
 
-  (format-snippets-nuon $entries)
-  | save -f --raw $target_path
+  save-source-records $entries $target_path
 
   # Commit the change
   let commit_msg = (make-commit-message "Add snippet" $trimmed_name $target.name)
@@ -420,8 +368,7 @@ export def --env "update" [
   )
 
   # Save the updated file
-  (format-snippets-nuon $updated_entries)
-  | save -f --raw $source_path
+  save-source-records $updated_entries $source_path
 
   # Commit the change
   let commit_msg = (make-commit-message "Update snippet" $trimmed_name $target_snippet.source_name)
@@ -456,13 +403,76 @@ export def --env "rm" [
     $arg_targets
   }
 
-  # Ask for confirmation if not --yes
+  # Normalize targets, dropping empties
+  let cleaned = ($targets | each {|t| $t | into string | str trim } | where {|t| ($t | str length) > 0 })
+  if ($cleaned | is-empty) {
+    error make { msg: "Target argument is required (either as argument or piped input)." }
+  }
+
+  # Load and validate all snippets once
+  let srcs = (list-sources)
+  let all = (
+    $srcs
+    | each {|src|
+      let source_path = (snip-source-path $src.name)
+      if ($source_path | path exists) {
+        let raw = (try { open $source_path --raw } catch { let err_msg = (try { $in.msg } catch { "" }); let suffix = if ($err_msg | str length) == 0 { "" } else { $" ($err_msg)" }; error make { msg: $"Failed to read snip source ($source_path).$suffix" } })
+        if ($raw | str trim | is-empty) {
+          []
+        } else {
+          let parsed = (try { $raw | from nuon } catch { let err_msg = (try { $in.msg } catch { "" }); let suffix = if ($err_msg | str length) == 0 { "" } else { $" ($err_msg)" }; error make { msg: $"Failed to parse snip source ($source_path) as nuon.$suffix" } })
+          validate-source-records $parsed $src.name $source_path
+          $parsed
+          | each {|snip| { name: ($snip.name | into string | str trim), source_name: $src.name, source_path: $source_path } }
+        }
+      } else { [] }
+    }
+    | flatten
+  )
+  if ($all | is-empty) {
+    error make { msg: "No snippets found." }
+  }
+
+  # Resolve every target BEFORE mutating anything so a bad target aborts
+  # the whole batch instead of leaving files changed but uncommitted.
+  # Exact name match wins; unmatched numeric targets fall back to row index.
+  let matches = (
+    $cleaned
+    | each {|trimmed|
+      let candidates = ($all | where name == $trimmed)
+      if (($candidates | length) == 1) {
+        $candidates | first
+      } else if (($candidates | length) > 1) {
+        if ($source | str length) > 0 {
+          let filtered = ($candidates | where source_name == $source)
+          if (($filtered | length) != 1) {
+            error make { msg: $"Multiple snippets found with name '($trimmed)'. Use --source to disambiguate." }
+          }
+          $filtered | first
+        } else {
+          error make { msg: $"Multiple snippets found with name '($trimmed)'. Use --source to disambiguate." }
+        }
+      } else {
+        let is_index = (try { $trimmed | into int | ignore; true } catch { false })
+        if $is_index {
+          let idx = ($trimmed | into int)
+          if ($idx < 0 or $idx >= ($all | length)) {
+            error make { msg: $"Index ($trimmed) out of range 0..(($all | length) - 1)" }
+          }
+          $all | skip $idx | first
+        } else {
+          error make { msg: $"Snippet '($trimmed)' not found" }
+        }
+      }
+    }
+  )
+
+  # Ask for confirmation now that every target is known to exist
   if (not $yes) {
-    let count = ($targets | length)
-    let names_str = if $count == 1 {
-      $"'($targets | first)'"
+    let names_str = if (($matches | length) == 1) {
+      $"'($matches | first | get name)'"
     } else {
-      $"($count) snippets"
+      $"($matches | length) snippets"
     }
     let confirm = (input $"Remove ($names_str)? [y/N]: ")
     if not (($confirm | str trim) in ["y" "Y"]) {
@@ -471,118 +481,35 @@ export def --env "rm" [
     }
   }
 
-  # Process each target
-  for $single_target in $targets {
-    let trimmed = ($single_target | into string | str trim)
-    if (($trimmed | str length) == 0) {
-      continue  # Skip empty targets
-    }
-
-    # Load all snippets to resolve target and source
-    let srcs = (list-sources)
-    let all = (
-      $srcs
-      | each {|source|
-        let source_path = (snip-source-path $source.name)
-        if ($source_path | path exists) {
-          let raw = (try { open $source_path --raw } catch { let err_msg = (try { $in.msg } catch { "" }); let suffix = if ($err_msg | str length) == 0 { "" } else { $" ($err_msg)" }; error make { msg: $"Failed to read snip source ($source_path).$suffix" } })
-          if ($raw | str trim | is-empty) {
-            []
-          } else {
-            let parsed = (try { $raw | from nuon } catch { let err_msg = (try { $in.msg } catch { "" }); let suffix = if ($err_msg | str length) == 0 { "" } else { $" ($err_msg)" }; error make { msg: $"Failed to parse snip source ($source_path) as nuon.$suffix" } })
-            let pdesc = ($parsed | describe)
-            let is_table = ($pdesc | str starts-with "table<")
-            let is_list = ($pdesc | str starts-with "list<")
-            if (not $is_table and not $is_list) {
-              error make { msg: $"Snip source ($source_path) must contain a list of records." }
-            }
-            $parsed
-            | each {|snip|
-                let cols = ($snip | columns)
-                if not ($cols | any {|c| $c == "name" }) {
-                  error make { msg: $"A record in ($source_path) is missing the 'name' field." }
-                }
-                if not ($cols | any {|c| $c == "commands" }) {
-                  error make { msg: $"A record in ($source_path) is missing the 'commands' field." }
-                }
-                { name: ($snip.name | into string | str trim), source_name: $source.name, source_path: $source_path }
-            }
-          }
-        } else { [] }
-      }
-      | flatten
-    )
-    if ($all | is-empty) {
-    error make { msg: "No snippets found." }
-    }
-
-    # Resolve index vs name
-    let is_index = (try { $trimmed | into int | ignore; true } catch { false })
-    let match = if $is_index {
-      let idx = ($trimmed | into int)
-      if ($idx < 0 or $idx >= ($all | length)) {
-        error make { msg: $"Index ($trimmed) out of range 0..(($all | length) - 1)" }
-      }
-      ($all | skip $idx | first)
-    } else {
-      let candidates = ($all | where name == $trimmed)
-      if (($candidates | length) == 0) {
-        error make { msg: $"Snippet '($trimmed)' not found" }
-      } else if (($candidates | length) > 1) {
-        if ($source | str length) > 0 {
-          let filtered = ($candidates | where source_name == $source)
-          if (($filtered | length) != 1) {
-            error make { msg: $"Multiple snippets found with name '($trimmed)'. Use --source to disambiguate." }
-          }
-          ($filtered | first)
-        } else {
-          error make { msg: $"Multiple snippets found with name '($trimmed)'. Use --source to disambiguate." }
-        }
-      } else {
-        ($candidates | first)
-      }
-    }
-
-    let src_path = $match.source_path
-    if not ($src_path | path exists) {
-      error make { msg: $"Snippet source file not found: ($src_path)" }
-    }
-
-    let raw = (try { open $src_path --raw } catch {
+  # Rewrite each affected file once
+  for $path in ($matches | get source_path | uniq) {
+    let names_to_remove = ($matches | where source_path == $path | get name)
+    let raw = (try { open $path --raw } catch {
       let err_msg = (try { $in.msg } catch { "" })
       let suffix = if ($err_msg | str length) == 0 { "" } else { $" ($err_msg)" }
-      error make { msg: $"Failed to read snippets from ($src_path).$suffix" }
+      error make { msg: $"Failed to read snippets from ($path).$suffix" }
     })
-
     let parsed = if ($raw | str trim | is-empty) { [] } else {
       (try { $raw | from nuon } catch {
         let err_msg = (try { $in.msg } catch { "" })
         let suffix = if ($err_msg | str length) == 0 { "" } else { $" ($err_msg)" }
-        error make { msg: $"Failed to parse snippets from ($src_path) as nuon.$suffix" }
+        error make { msg: $"Failed to parse snippets from ($path) as nuon.$suffix" }
       })
     }
-
-    # Filter out by name
-    let remaining = ($parsed | where {|r| ($r | get name | into string) != $match.name })
-    if (($remaining | length) == ($parsed | length)) {
-      error make { msg: $"Snippet '($match.name)' not found in source file (concurrent change?)." }
-    }
-
-    (format-snippets-nuon $remaining)
-    | save -f --raw $src_path
-
-    print $"Removed snippet '($match.name)' from source '($match.source_name)'"
+    let remaining = ($parsed | where {|r| not (($r | get name | into string | str trim) in $names_to_remove) })
+    save-source-records $remaining $path
   }
 
-  # Commit all removals at once if there were any
-  if ($targets | length) > 0 {
-    let commit_msg = if ($targets | length) == 1 {
-      make-commit-message "Remove snippet" ($targets | first | str trim) ""
-    } else {
-      $"Remove ($targets | length) snippets"
-    }
-    commit-changes $commit_msg
+  for $m in $matches {
+    print $"Removed snippet '($m.name)' from source '($m.source_name)'"
   }
+
+  let commit_msg = if (($matches | length) == 1) {
+    make-commit-message "Remove snippet" ($matches | first | get name) ($matches | first | get source_name)
+  } else {
+    $"Remove ($matches | length) snippets"
+  }
+  commit-changes $commit_msg
 }
 
 # Rename a snippet
@@ -601,6 +528,7 @@ export def --env "rename" [
   if ($trimmed_new | is-empty) {
     error make { msg: "New snippet name cannot be empty" }
   }
+  check-snippet-name $trimmed_new
 
   # Find source containing old snippet
   let sources = (list-sources)
@@ -677,7 +605,7 @@ export def --env "rename" [
   })
 
   # Save back to file
-  $snippets | save -f $source_path
+  save-source-records $snippets $source_path
 
   # Commit
   commit-changes (make-commit-message "Rename snippet" $trimmed_old $target_source)

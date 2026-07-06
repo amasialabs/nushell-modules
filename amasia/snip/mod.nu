@@ -1,7 +1,7 @@
 # amasia/snip/mod.nu - snip module
 
 # Version constant
-const SNIP_VERSION = "0.5.21"
+const SNIP_VERSION = "0.5.22"
 
 # Export storage helpers
 use storage.nu [list-sources snip-source-path]
@@ -73,7 +73,7 @@ export def "params rm" [
     if $kv != null {
       let key = $kv.key
       let val = $kv.value
-      if ($pairs | columns | any {|c| $c == $key}) {
+      if ($key in $pairs) {
         let existing = ($pairs | get $key)
         $pairs = ($pairs | upsert $key ($existing | append $val))
       } else {
@@ -182,7 +182,7 @@ def "nu-complete snip params remove" [context: string, position:int] {
   let snippet = (try { load-snippet-with-params $snip_name } catch { return [""] })
 
   # Check if snippet has stored parameters
-  if ($snippet | columns | any {|c| $c == "parameters"}) {
+  if ("parameters" in $snippet) {
     # Import parse-param-list to extract values
     use params.nu parse-param-list
 
@@ -205,24 +205,24 @@ def "nu-complete snip params remove" [context: string, position:int] {
   }
 }
 
-# Completion: list snippet names (unique)
-def "nu-complete snip names" [] {    
-  # add snip 
-  let sources = (list-sources)
-
-  if ($sources | is-empty) { [] } else {
-    $sources
-    | each {|src|
+# All snippet names across sources (best effort: unreadable or malformed
+# sources are skipped, since completion must never error)
+def snip-all-names [] {
+  list-sources
+  | each {|src|
       let p = (snip-source-path $src.name)
       if ($p | path exists) {
-        let parsed = (try { open $p } catch { [] })
-        $parsed | each {|e| $"($e.name) " }
+        try { open $p | each {|e| $e.name | into string } } catch { [] }
       } else { [] }
     }
-    | flatten
-    | uniq
-    | sort
-  } 
+  | flatten
+  | uniq
+  | sort
+}
+
+# Completion: list snippet names (unique)
+def "nu-complete snip names" [] {
+  snip-all-names
 }
 
 # Completion: list source names
@@ -230,33 +230,43 @@ def "nu-complete snip sources" [] {
   list-sources | each {|r| $r.name } | sort
 }
 
-# Parse optional target and flags for run/show
+# Parse optional target and flags for run/show. A literal `--` stops flag
+# parsing (POSIX style) so dash-prefixed snippet names stay reachable.
 def parse-runshow-args [args: list<string>] {
   mut target = ""
   mut source = ""
   mut from_hash = ""
+  mut no_more_flags = false
   mut idx = 0
 
   loop {
     if $idx >= ($args | length) { break }
     let token = ($args | get $idx)
 
-    if ($token == "--source") {
-      if ($idx + 1) >= ($args | length) { error make { msg: "--source requires a value." } }
-      $source = ($args | get ($idx + 1))
-      $idx = $idx + 2
-      continue
-    }
+    if (not $no_more_flags) {
+      if ($token == "--") {
+        $no_more_flags = true
+        $idx = $idx + 1
+        continue
+      }
 
-    if ($token == "--from-hash") {
-      if ($idx + 1) >= ($args | length) { error make { msg: "--from-hash requires a value." } }
-      $from_hash = ($args | get ($idx + 1))
-      $idx = $idx + 2
-      continue
-    }
+      if ($token == "--source") {
+        if ($idx + 1) >= ($args | length) { error make { msg: "--source requires a value." } }
+        $source = ($args | get ($idx + 1))
+        $idx = $idx + 2
+        continue
+      }
 
-    if ($token | str starts-with "-") {
-      error make { msg: $"Unknown argument ($token)." }
+      if ($token == "--from-hash") {
+        if ($idx + 1) >= ($args | length) { error make { msg: "--from-hash requires a value." } }
+        $from_hash = ($args | get ($idx + 1))
+        $idx = $idx + 2
+        continue
+      }
+
+      if ($token | str starts-with "-") {
+        error make { msg: $"Unknown argument ($token)." }
+      }
     }
 
     if ($target | is-empty) {
@@ -271,40 +281,50 @@ def parse-runshow-args [args: list<string>] {
   { target: $target, source: $source, from_hash: $from_hash }
 }
 
-# Parse paste arguments: target is optional; supports --source, --clipboard/-c, --from-hash
+# Parse paste arguments: target is optional; supports --source, --clipboard/-c,
+# --from-hash, and a literal `--` to stop flag parsing (POSIX style).
 def parse-paste-args [args: list<string>] {
   mut target = ""
   mut source = ""
   mut clipboard = false
   mut from_hash = ""
+  mut no_more_flags = false
   mut idx = 0
 
   loop {
     if $idx >= ($args | length) { break }
     let token = ($args | get $idx)
 
-    if ($token == "--source") {
-      if ($idx + 1) >= ($args | length) { error make { msg: "--source requires a value." } }
-      $source = ($args | get ($idx + 1))
-      $idx = $idx + 2
-      continue
-    }
+    if (not $no_more_flags) {
+      if ($token == "--") {
+        $no_more_flags = true
+        $idx = $idx + 1
+        continue
+      }
 
-    if ($token == "--from-hash") {
-      if ($idx + 1) >= ($args | length) { error make { msg: "--from-hash requires a value." } }
-      $from_hash = ($args | get ($idx + 1))
-      $idx = $idx + 2
-      continue
-    }
+      if ($token == "--source") {
+        if ($idx + 1) >= ($args | length) { error make { msg: "--source requires a value." } }
+        $source = ($args | get ($idx + 1))
+        $idx = $idx + 2
+        continue
+      }
 
-    if (["--clipboard", "-c"] | any {|flag| $flag == $token }) {
-      $clipboard = true
-      $idx = $idx + 1
-      continue
-    }
+      if ($token == "--from-hash") {
+        if ($idx + 1) >= ($args | length) { error make { msg: "--from-hash requires a value." } }
+        $from_hash = ($args | get ($idx + 1))
+        $idx = $idx + 2
+        continue
+      }
 
-    if ($token | str starts-with "-") {
-      error make { msg: $"Unknown argument ($token)." }
+      if ($token in ["--clipboard", "-c"]) {
+        $clipboard = true
+        $idx = $idx + 1
+        continue
+      }
+
+      if ($token | str starts-with "-") {
+        error make { msg: $"Unknown argument ($token)." }
+      }
     }
 
     if ($target | is-empty) {
@@ -342,131 +362,24 @@ def snip-dispatch [subcommand: string = "ls", args: list<string> = []] {
     }
     if ($from_hash | is-empty) { ls } else { ls --from-hash $from_hash }
   } else if ($cmd == "show") {
+    # Receivers treat empty target/flag values as absent, so everything
+    # is passed through unconditionally; stdin supplies the target when
+    # the positional one is empty.
     let parsed = (parse-runshow-args $rest)
-    let use_stdin = ($parsed.target | is-empty) and (not ($stdin_input | is-empty))
-    let has_source = (not ($parsed.source | is-empty))
-    let has_from = (not ($parsed.from_hash | is-empty))
-
-    if $use_stdin {
-      if (not $has_source) and (not $has_from) {
-        $stdin_input | show
-      } else if (not $has_source) and $has_from {
-        $stdin_input | show --from-hash $parsed.from_hash
-      } else if $has_source and (not $has_from) {
-        $stdin_input | show --source $parsed.source
-      } else {
-        $stdin_input | show --source $parsed.source --from-hash $parsed.from_hash
-      }
-    } else {
-      if (not $has_source) and (not $has_from) {
-        show $parsed.target
-      } else if (not $has_source) and $has_from {
-        show $parsed.target --from-hash $parsed.from_hash
-      } else if $has_source and (not $has_from) {
-        show $parsed.target --source $parsed.source
-      } else {
-        show $parsed.target --source $parsed.source --from-hash $parsed.from_hash
-      }
-    }
+    $stdin_input | show $parsed.target --source $parsed.source --from-hash $parsed.from_hash
   } else if ($cmd == "run") {
     let parsed = (parse-runshow-args $rest)
-    let use_stdin = ($parsed.target | is-empty) and (not ($stdin_input | is-empty))
-    let has_source = (not ($parsed.source | is-empty))
-    let has_from = (not ($parsed.from_hash | is-empty))
-
-    if $use_stdin {
-      if (not $has_source) and (not $has_from) {
-        $stdin_input | snip-run
-      } else if (not $has_source) and $has_from {
-        $stdin_input | snip-run --from-hash $parsed.from_hash
-      } else if $has_source and (not $has_from) {
-        $stdin_input | snip-run --source $parsed.source
-      } else {
-        $stdin_input | snip-run --source $parsed.source --from-hash $parsed.from_hash
-      }
-    } else {
-      if (not $has_source) and (not $has_from) {
-        snip-run $parsed.target
-      } else if (not $has_source) and $has_from {
-        snip-run $parsed.target --from-hash $parsed.from_hash
-      } else if $has_source and (not $has_from) {
-        snip-run $parsed.target --source $parsed.source
-      } else {
-        snip-run $parsed.target --source $parsed.source --from-hash $parsed.from_hash
-      }
-    }
+    $stdin_input | snip-run $parsed.target --source $parsed.source --from-hash $parsed.from_hash
   } else if ($cmd == "paste") {
-    # Unified parsing with optional target; supports flags anywhere
     let parsed = (parse-paste-args $rest)
-    let use_stdin = ($parsed.target | is-empty) and (not ($stdin_input | is-empty))
-    let has_source = (not ($parsed.source | is-empty))
-    let has_clip = $parsed.clipboard
-    let has_from = (not ($parsed.from_hash | is-empty))
-
-    if $use_stdin {
-      if (not $has_source) and (not $has_from) and (not $has_clip) {
-        $stdin_input | paste
-      } else if (not $has_source) and (not $has_from) and $has_clip {
-        $stdin_input | paste --clipboard
-      } else if (not $has_source) and $has_from and (not $has_clip) {
-        $stdin_input | paste --from-hash $parsed.from_hash
-      } else if (not $has_source) and $has_from and $has_clip {
-        $stdin_input | paste --from-hash $parsed.from_hash --clipboard
-      } else if $has_source and (not $has_from) and (not $has_clip) {
-        $stdin_input | paste --source $parsed.source
-      } else if $has_source and (not $has_from) and $has_clip {
-        $stdin_input | paste --source $parsed.source --clipboard
-      } else if $has_source and $has_from and (not $has_clip) {
-        $stdin_input | paste --source $parsed.source --from-hash $parsed.from_hash
-      } else {
-        $stdin_input | paste --source $parsed.source --from-hash $parsed.from_hash --clipboard
-      }
+    if $parsed.clipboard {
+      $stdin_input | paste $parsed.target --source $parsed.source --from-hash $parsed.from_hash --clipboard
     } else {
-      if (not $has_source) and (not $has_from) and (not $has_clip) {
-        paste $parsed.target
-      } else if (not $has_source) and (not $has_from) and $has_clip {
-        paste $parsed.target --clipboard
-      } else if (not $has_source) and $has_from and (not $has_clip) {
-        paste $parsed.target --from-hash $parsed.from_hash
-      } else if (not $has_source) and $has_from and $has_clip {
-        paste $parsed.target --from-hash $parsed.from_hash --clipboard
-      } else if $has_source and (not $has_from) and (not $has_clip) {
-        paste $parsed.target --source $parsed.source
-      } else if $has_source and (not $has_from) and $has_clip {
-        paste $parsed.target --source $parsed.source --clipboard
-      } else if $has_source and $has_from and (not $has_clip) {
-        paste $parsed.target --source $parsed.source --from-hash $parsed.from_hash
-      } else {
-        paste $parsed.target --source $parsed.source --from-hash $parsed.from_hash --clipboard
-      }
+      $stdin_input | paste $parsed.target --source $parsed.source --from-hash $parsed.from_hash
     }
   } else if ($cmd == "prepare") {
     let parsed = (parse-runshow-args $rest)
-    let use_stdin = ($parsed.target | is-empty) and (not ($stdin_input | is-empty))
-    let has_source = (not ($parsed.source | is-empty))
-    let has_from = (not ($parsed.from_hash | is-empty))
-
-    if $use_stdin {
-      if (not $has_source) and (not $has_from) {
-        $stdin_input | prepare
-      } else if (not $has_source) and $has_from {
-        $stdin_input | prepare --from-hash $parsed.from_hash
-      } else if $has_source and (not $has_from) {
-        $stdin_input | prepare --source $parsed.source
-      } else {
-        $stdin_input | prepare --source $parsed.source --from-hash $parsed.from_hash
-      }
-    } else {
-      if (not $has_source) and (not $has_from) {
-        prepare $parsed.target
-      } else if (not $has_source) and $has_from {
-        prepare $parsed.target --from-hash $parsed.from_hash
-      } else if $has_source and (not $has_from) {
-        prepare $parsed.target --source $parsed.source
-      } else {
-        prepare $parsed.target --source $parsed.source --from-hash $parsed.from_hash
-      }
-    }
+    $stdin_input | prepare $parsed.target --source $parsed.source --from-hash $parsed.from_hash
   } else if ($cmd == "source") {
     # Support sugar: `snip source` and `snip source --from-hash <hash>`
     if ($rest | is-empty) {
@@ -587,7 +500,7 @@ def snip-dispatch [subcommand: string = "ls", args: list<string> = []] {
           if $kv != null {
             let key = $kv.key
             let val = $kv.value
-            if ($pairs | columns | any {|c| $c == $key}) {
+            if ($key in $pairs) {
               let existing = ($pairs | get $key)
               $pairs = ($pairs | upsert $key ($existing | append $val))
             } else {
@@ -653,14 +566,15 @@ def snip-dispatch [subcommand: string = "ls", args: list<string> = []] {
 export def --env main [
   subcommand: string = "ls",
   --from-hash: string = "",
+  --source: string = "",  # forwarded to the subcommand (needed for e.g. `snip -r name --source work`)
   --run(-r),        # shorthand for 'run' subcommand
   --version(-v),    # show version
   ...args: string@"nu-complete snip args"
 ] {
-  # Handle --version flag
+  # Handle --version flag; return (rather than print) so scripts can
+  # capture it: let v = (snip --version)
   if $version {
-    print $"($SNIP_VERSION)"
-    return
+    return $SNIP_VERSION
   }
 
   let stdin = $in
@@ -682,10 +596,12 @@ export def --env main [
     $args
   }
 
-  let forwarded_args = if ($from_hash | is-empty) {
-    $actual_args
-  } else {
-    [ "--from-hash" $from_hash ] | append $actual_args
+  mut forwarded_args = $actual_args
+  if not ($from_hash | is-empty) {
+    $forwarded_args = ([ "--from-hash" $from_hash ] | append $forwarded_args)
+  }
+  if not ($source | is-empty) {
+    $forwarded_args = ([ "--source" $source ] | append $forwarded_args)
   }
 
   if ($stdin | is-empty) {
@@ -711,17 +627,7 @@ def "nu-complete snip args" [] {
   if ($sub == "") { return [ "add", "ls", "rm" ] }
 
   # Precompute names and sources for reuse
-  let names = (
-    list-sources
-    | each {|src|
-        let p = (snip-source-path $src.name)
-        if ($p | path exists) {
-          let parsed = (try { open $p } catch { [] })
-          $parsed | each {|e| $e.name }
-        } else { [] }
-      }
-    | flatten | uniq | sort
-  )
+  let names = (snip-all-names)
   let srcs = (list-sources | each {|r| $r.name } | sort)
 
   if ($sub == "ls") {

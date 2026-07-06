@@ -1,6 +1,6 @@
 # amasia/snip/params.nu - parameter management for snippets
 
-use storage.nu [snip-source-path list-sources]
+use storage.nu [snip-source-path list-sources save-source-records]
 use history.nu [commit-changes]
 
 # Parse parameter string "value#description" into record
@@ -44,7 +44,10 @@ export def serialize-param-string [record: record] {
 # {key, value} record, or null if the input contains no '='.
 export def split-key-value [pair: string] {
   let idx = ($pair | str index-of "=")
-  if $idx < 0 { return null }
+  # idx 0 would mean an empty key ("=value"); treat that as not-a-pair.
+  # (Also guards the key slice below: 0..(-1) wraps around and would
+  # return the whole string as the key.)
+  if $idx < 1 { return null }
   {
     key: ($pair | str substring 0..($idx - 1)),
     value: ($pair | str substring ($idx + 1)..)
@@ -76,7 +79,7 @@ export def parse-placeholders [commands: list<string>] {
   let interactive = (
     $raw_placeholders
     | where {|p| $p | str ends-with ":i"}
-    | each {|p| $p | str replace ":i" ""}
+    | each {|p| $p | str replace --regex ':i$' ""}
   )
 
   let normal = (
@@ -104,7 +107,7 @@ export def substitute-params [
   let keys = ($params | columns)
 
   $keys | reduce -f $command {|key, acc|
-    let value = ($params | select $key | values | first)
+    let value = ($params | get $key)
     # Replace both normal and interactive placeholders
     let placeholder_normal = $"{{{($key)}}}"
     let placeholder_interactive = $"{{{($key):i}}}"
@@ -177,15 +180,9 @@ export def update-snippet-params [
 ] {
   let resolved = (resolve-snippet-source $name $source)
   let source_path = $resolved.source_path
-  # Re-read snippets from file to get latest state
-  mut snippets = (open $source_path)
-  let matches = ($snippets | enumerate | where item.name == $name)
-  if ($matches | is-empty) {
-    error make { msg: $"Snippet '($name)' not found" }
-  }
-  let match_data = ($matches | first)
-  let idx = $match_data.index
-  let snippet = $match_data.item
+  mut snippets = $resolved.snippets
+  let idx = $resolved.index
+  let snippet = $resolved.snippet
 
   # Parse placeholders - separate normal from interactive
   let parsed = (parse-placeholders $snippet.commands)
@@ -193,7 +190,7 @@ export def update-snippet-params [
   let interactive_placeholders = $parsed.interactive
 
   # Get existing parameters from snippet
-  let existing_params = if ($snippet | columns | any {|c| $c == "parameters"}) {
+  let existing_params = if ("parameters" in $snippet) {
     $snippet.parameters
   } else {
     {}
@@ -216,12 +213,12 @@ export def update-snippet-params [
     let val_desc = (serialize-param-string $parsed)
 
     # Check if parameter is interactive-only
-    if ($interactive_placeholders | any {|p| $p == $key}) {
+    if ($key in $interactive_placeholders) {
       $interactive_params = ($interactive_params | append $key)
     }
 
     # Check if parameter exists in command
-    if not ($valid_placeholders | any {|p| $p == $key}) and not ($interactive_placeholders | any {|p| $p == $key}) {
+    if not ($key in $valid_placeholders) and not ($key in $interactive_placeholders) {
       $invalid_params = ($invalid_params | append $key)
     }
 
@@ -229,7 +226,7 @@ export def update-snippet-params [
     let val_parsed = (parse-param-string $val_desc)
 
     # Check if exact same value+description already exists in DB
-    let exact_match_in_db = if ($existing_params | columns | any {|c| $c == $key}) {
+    let exact_match_in_db = if ($key in $existing_params) {
       let existing_vals = ($existing_params | get $key)
       $existing_vals | any {|s|
         let existing_parsed = (parse-param-string $s)
@@ -240,7 +237,7 @@ export def update-snippet-params [
     }
 
     # Check if exact same value+description already exists in batch
-    let exact_match_in_batch = if ($params | columns | any {|c| $c == $key}) {
+    let exact_match_in_batch = if ($key in $params) {
       let batch_vals = ($params | get $key)
       $batch_vals | any {|s|
         let batch_parsed = (parse-param-string $s)
@@ -252,7 +249,7 @@ export def update-snippet-params [
 
     # Add to params only if not exact duplicate
     if not $exact_match_in_db and not $exact_match_in_batch {
-      if ($params | columns | any {|c| $c == $key}) {
+      if ($key in $params) {
         let existing = ($params | get $key)
         $params = ($params | upsert $key ($existing | append $val_desc))
       } else {
@@ -286,7 +283,7 @@ export def update-snippet-params [
   }
 
   # Update or add parameters field - merge with replacement logic
-  let updated_snippet = if ($snippet | columns | any {|c| $c == "parameters"}) {
+  let updated_snippet = if ("parameters" in $snippet) {
     # Merge with existing parameters, replacing values with same value but different description
     let existing = $snippet.parameters
     let merged = (
@@ -295,7 +292,7 @@ export def update-snippet-params [
       | reduce -f $existing {|item, acc|
           let k = $item.key
           let new_vals = $item.val
-          if ($acc | columns | any {|c| $c == $k}) {
+          if ($k in $acc) {
             let old_vals = ($acc | get $k)
 
             # For each new value, remove old entries with same value (but possibly different description)
@@ -321,7 +318,7 @@ export def update-snippet-params [
   }
 
   $snippets = ($snippets | enumerate | each {|item| if $item.index == $idx { $updated_snippet } else { $item.item } })
-  $snippets | save -f $source_path
+  save-source-records $snippets $source_path
 
   # Commit the change
   let param_keys = ($params | columns | str join ", ")
@@ -339,7 +336,7 @@ export def list-snippet-params [
 ] {
   let snippet = (load-snippet-with-params $name $source)
 
-  if ($snippet | columns | any {|c| $c == "parameters"}) {
+  if ("parameters" in $snippet) {
     # Parse parameters to show nested values table
     $snippet.parameters
     | transpose key values
@@ -367,15 +364,15 @@ export def remove-snippet-params [
   let idx = $resolved.index
   let snippet = $resolved.snippet
 
-  if not ($snippet | columns | any {|c| $c == "parameters"}) {
+  if not ("parameters" in $snippet) {
     return  # No parameters to remove
   }
 
   let initial_params = $snippet.parameters
 
   # Check which parameters actually exist
-  let existing_to_remove = ($param_names | where {|p| $initial_params | columns | any {|c| $c == $p}})
-  let non_existing = ($param_names | where {|p| not ($initial_params | columns | any {|c| $c == $p})})
+  let existing_to_remove = ($param_names | where {|p| $p in $initial_params})
+  let non_existing = ($param_names | where {|p| not ($p in $initial_params)})
 
   # Warn about non-existing parameters
   if not ($non_existing | is-empty) {
@@ -399,7 +396,7 @@ export def remove-snippet-params [
 
   # Remove specified parameter names
   let final_params = $param_names | reduce -f $initial_params {|param_name, acc|
-    if ($acc | columns | any {|c| $c == $param_name}) {
+    if ($param_name in $acc) {
       $acc | reject $param_name
     } else {
       $acc
@@ -414,7 +411,7 @@ export def remove-snippet-params [
   }
 
   $snippets = ($snippets | enumerate | each {|item| if $item.index == $idx { $updated_snippet } else { $item.item } })
-  $snippets | save -f $source_path
+  save-source-records $snippets $source_path
 
   # Commit the change
   let removed_keys = ($param_names | str join ", ")
@@ -437,7 +434,7 @@ export def remove-snippet-param-values [
   let idx = $resolved.index
   let snippet = $resolved.snippet
 
-  if not ($snippet | columns | any {|c| $c == "parameters"}) {
+  if not ("parameters" in $snippet) {
     return  # No parameters to edit
   }
 
@@ -450,7 +447,7 @@ export def remove-snippet-param-values [
     | reduce -f {} {|r, acc|
         let key = $r.name
         let vals = (($r.values | default []) | each {|v| (parse-param-string $v).value })
-        if ($acc | columns | any {|c| $c == $key}) {
+        if ($key in $acc) {
           let combined = ((($acc | get $key) | default []) | append $vals)
           $acc | upsert $key $combined
         } else {
@@ -466,7 +463,7 @@ export def remove-snippet-param-values [
 
   for $r in $removals {
     let key = $r.name
-    let param_exists = ($initial_params | columns | any {|c| $c == $key})
+    let param_exists = ($key in $initial_params)
 
     if not $param_exists {
       $non_existing_params = ($non_existing_params | append $key)
@@ -476,8 +473,8 @@ export def remove-snippet-param-values [
       # Normalize user-supplied values through parse-param-string so
       # '\#' in input matches the literal '#' stored after unescaping.
       let requested_vals = ($r.values | each {|v| (parse-param-string $v).value })
-      let matching_vals = ($requested_vals | where {|v| $existing_vals | any {|x| $x == $v}})
-      let non_matching_vals = ($requested_vals | where {|v| not ($existing_vals | any {|x| $x == $v})})
+      let matching_vals = ($requested_vals | where {|v| $v in $existing_vals})
+      let non_matching_vals = ($requested_vals | where {|v| not ($v in $existing_vals)})
 
       if not ($matching_vals | is-empty) {
         $actual_removals = ($actual_removals | append {name: $key, values: $matching_vals})
@@ -522,14 +519,14 @@ export def remove-snippet-param-values [
     | each {|row|
         let key = $row.key
         let current_vals_strings = $row.val
-        if (not ($removal_map | columns | any {|c| $c == $key})) {
+        if (not ($key in $removal_map)) {
           { $key: $current_vals_strings }
         } else {
           let to_remove = ($removal_map | get $key | uniq)
           # Filter strings by parsing and comparing values
           let filtered = ($current_vals_strings | where {|s|
             let parsed = (parse-param-string $s)
-            not ($to_remove | any {|x| $x == $parsed.value})
+            not ($parsed.value in $to_remove)
           })
           if ($filtered | is-empty) { {} } else { { $key: $filtered } }
         }
@@ -545,7 +542,7 @@ export def remove-snippet-param-values [
   }
 
   $snippets = ($snippets | enumerate | each {|item| if $item.index == $idx { $updated_snippet } else { $item.item } })
-  $snippets | save -f $source_path
+  save-source-records $snippets $source_path
 
   # Commit the change
   let removed_desc = ($removals | each {|r| $"($r.name)=($r.values | str join ',')" } | str join " ")
@@ -568,7 +565,7 @@ export def select-params-interactive [
   }
 
   # Get stored parameter options if available (ignored if interactive=true)
-  let stored_params = if (not $interactive) and ($snippet | columns | any {|c| $c == "parameters"}) {
+  let stored_params = if (not $interactive) and ("parameters" in $snippet) {
     $snippet.parameters
   } else {
     {}
@@ -579,17 +576,17 @@ export def select-params-interactive [
     if $acc.cancelled {
       # Early exit if already cancelled
       $acc
-    } else if ($provided_params | columns | any {|c| $c == $param_name}) {
+    } else if ($param_name in $provided_params) {
       # Use provided parameter
-      {params: ($acc.params | insert $param_name ($provided_params | select $param_name | values | first)), cancelled: false}
+      {params: ($acc.params | insert $param_name ($provided_params | get $param_name)), cancelled: false}
     } else {
       # Check if this is an interactive-only parameter
-      let is_interactive_param = ($parsed.interactive | any {|p| $p == $param_name})
+      let is_interactive_param = ($param_name in $parsed.interactive)
 
       # Check if we have stored options for this parameter
       # If interactive=true or is_interactive_param, treat stored_params as empty to force user input
-      let options = if (not $is_interactive_param) and ($stored_params | columns | any {|c| $c == $param_name}) {
-        let raw_options = ($stored_params | select $param_name | values | first)
+      let options = if (not $is_interactive_param) and ($param_name in $stored_params) {
+        let raw_options = ($stored_params | get $param_name)
         parse-param-list $raw_options
       } else {
         []

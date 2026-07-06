@@ -165,3 +165,70 @@ export def save-snip-sources [sources?: list<record>] {
   # This function is now a no-op since we don't maintain a sources file
   # Kept for backward compatibility
 }
+
+def nuon-string [s: string] {
+  # Use to nuon for proper escaping, then strip list brackets
+  [ $s ]
+  | to nuon --indent 0
+  | str trim
+  | str replace --regex '^\[\s*' ''
+  | str replace --regex '\s*\]$' ''
+  | str trim
+}
+
+def format-snippet-entry [e: record] {
+  let nm = ($e.name | into string)
+  let name_part = (nuon-string $nm)
+
+  let has_desc = ("description" in $e)
+  let desc_line = if $has_desc {
+    let dv = $e.description
+    let dd = ($dv | describe)
+    let dv_str = if $dd == "string" {
+      nuon-string $dv
+    } else if ($dd | str starts-with "list<string") {
+      nuon-string ($dv | str join " ")
+    } else {
+      nuon-string ($dv | into string)
+    }
+    $"    description: ($dv_str)"
+  } else { "" }
+
+  let cmds = ($e.commands | each {|c| $c | into string })
+  mut lines = []
+  $lines = ($lines | append "  {")
+  $lines = ($lines | append $"    name: ($name_part)")
+  if ($desc_line | str length) > 0 {
+    $lines = ($lines | append $desc_line)
+  }
+  $lines = ($lines | append "    commands: [")
+  for $cmd in $cmds {
+    $lines = ($lines | append $"      (nuon-string $cmd)")
+  }
+  $lines = ($lines | append "    ]")
+
+  # Include parameters if they exist
+  if ("parameters" in $e) {
+    let params_nuon = ($e.parameters | to nuon)
+    $lines = ($lines | append $"    parameters: ($params_nuon)")
+  }
+
+  $lines = ($lines | append "  }")
+  $lines | str join "\n"
+}
+
+def format-snippets-nuon [entries: list<record>] {
+  mut parts = ["["]
+  for $e in $entries {
+    $parts = ($parts | append (format-snippet-entry $e))
+  }
+  $parts = ($parts | append "]")
+  $parts | str join "\n"
+}
+
+# Single writer for snippet source files. Every command that rewrites a
+# source must go through this so the on-disk layout stays identical no
+# matter which command touched the file last (stable git diffs).
+export def save-source-records [entries: list<record>, path: string] {
+  (format-snippets-nuon $entries) | save -f --raw $path
+}

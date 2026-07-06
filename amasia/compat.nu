@@ -1,31 +1,10 @@
 # Compatibility helpers for Nushell version differences.
 
+# ASCII-only lowercase. `str downcase` is deprecated in Nu 0.114 and its
+# replacement `str lowercase` does not parse on older versions, so map
+# A-Z by char code; non-ASCII characters pass through unchanged.
 export def ascii-lower [value: string] {
-  $value
-  | str replace --all "A" "a"
-  | str replace --all "B" "b"
-  | str replace --all "C" "c"
-  | str replace --all "D" "d"
-  | str replace --all "E" "e"
-  | str replace --all "F" "f"
-  | str replace --all "G" "g"
-  | str replace --all "H" "h"
-  | str replace --all "I" "i"
-  | str replace --all "J" "j"
-  | str replace --all "K" "k"
-  | str replace --all "L" "l"
-  | str replace --all "M" "m"
-  | str replace --all "N" "n"
-  | str replace --all "O" "o"
-  | str replace --all "P" "p"
-  | str replace --all "Q" "q"
-  | str replace --all "R" "r"
-  | str replace --all "S" "s"
-  | str replace --all "T" "t"
-  | str replace --all "U" "u"
-  | str replace --all "V" "v"
-  | str replace --all "W" "w"
-  | str replace --all "X" "x"
-  | str replace --all "Y" "y"
-  | str replace --all "Z" "z"
+  65..90 | reduce --fold $value {|code, acc|
+    $acc | str replace --all (char --integer $code) (char --integer ($code + 32))
+  }
 }

@@ -46,7 +46,7 @@ let cfg_block = ([
   "source $\"($mods)/amasia/mod.nu\"",
   $alias_line,
   "",
-  "$env.NU_LIB_DIRS = ($env.NU_LIB_DIRS | default [] | append $mods | uniq)",
+  "$env.NU_LIB_DIRS = ($env.NU_LIB_DIRS? | default [] | append $mods | uniq)",
 ] | str join "\n")
  
 $cfg_block | save -f $cfg_file

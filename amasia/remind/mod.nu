@@ -5,7 +5,7 @@
 # Recommended primarily for macOS with native notification support.
 # Linux and other platforms may have limited notification capabilities.
 
-const REMIND_VERSION = "0.1.0"
+const REMIND_VERSION = "0.1.1"
 
 use ../compat.nu ascii-lower
 
@@ -16,24 +16,21 @@ def --env init-reminders [] {
   }
 }
 
-# Parse time string (5min, 1h, 30s) to seconds
+# Parse time string (5min, 1h, 30s) to seconds; bare numbers are seconds
 def parse-duration [time: string]: nothing -> int {
-  let time_lower = (ascii-lower $time)
-
-  if ($time_lower | str ends-with 's') {
-    $time_lower | str replace 's' '' | into int
-  } else if ($time_lower | str ends-with 'min') {
-    let mins = ($time_lower | str replace 'min' '' | into int)
-    $mins * 60
-  } else if ($time_lower | str ends-with 'm') {
-    let mins = ($time_lower | str replace 'm' '' | into int)
-    $mins * 60
-  } else if ($time_lower | str ends-with 'h') {
-    let hours = ($time_lower | str replace 'h' '' | into int)
-    $hours * 3600
+  let normalized = (ascii-lower ($time | str trim))
+  let parsed = ($normalized | parse --regex '^(?P<num>\d+)(?P<unit>secs|sec|s|mins|min|m|hrs|hr|h)?$')
+  if ($parsed | is-empty) {
+    error make { msg: $"Invalid duration '($time)'. Use forms like 30s, 5min, 2h." }
+  }
+  let num = ($parsed | first | get num | into int)
+  let unit = ($parsed | first | get unit)
+  if ($unit in ["h" "hr" "hrs"]) {
+    $num * 3600
+  } else if ($unit in ["m" "min" "mins"]) {
+    $num * 60
   } else {
-    # Assume seconds if no suffix
-    $time | into int
+    $num
   }
 }
 
@@ -185,10 +182,10 @@ export def --env at [
 export def --env main [
   --version(-v)  # Show version
 ] {
-  # Handle --version flag
+  # Handle --version flag; return (rather than print) so scripts can
+  # capture it: let v = (remind --version)
   if $version {
-    print $"($REMIND_VERSION)"
-    return
+    return $REMIND_VERSION
   }
 
   init-reminders

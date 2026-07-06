@@ -176,6 +176,7 @@ export def get-file-at-commit [hash: string, filename: string] {
   try {
     $result.stdout | from nuon
   } catch {
+    print $"Warning: could not parse ($filename) at commit ($hash) as nuon; treating it as empty."
     []
   }
 }

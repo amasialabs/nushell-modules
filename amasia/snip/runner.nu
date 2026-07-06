@@ -90,12 +90,12 @@ def parse-snippet [
     error make { msg: $"Entry ($idx) in ($source_name) ($location) must be a record." }
   }
 
-  let has_name = ($snip | columns | any {|c| $c == "name" })
+  let has_name = ("name" in $snip)
   if $has_name == false {
     error make { msg: $"Entry ($idx) in ($source_name) ($location) is missing the 'name' field." }
   }
 
-  let has_commands = ($snip | columns | any {|c| $c == "commands" })
+  let has_commands = ("commands" in $snip)
   if $has_commands == false {
     error make { msg: $"Entry ($idx) in ($source_name) ($location) is missing the 'commands' field." }
   }
@@ -118,7 +118,7 @@ def parse-snippet [
     error make { msg: $"Entry '($name)' in ($source_name) ($location) has empty 'commands'." }
   }
 
-  let description = if ($snip | columns | any {|c| $c == "description" }) {
+  let description = if ("description" in $snip) {
     let desc_val = $snip.description
     let desc_desc = ($desc_val | describe)
 
@@ -134,7 +134,7 @@ def parse-snippet [
   }
 
   # Preserve parameters if present
-  let parameters = if ($snip | columns | any {|c| $c == "parameters"}) {
+  let parameters = if ("parameters" in $snip) {
     $snip.parameters
   } else {
     null
@@ -258,42 +258,41 @@ def get-snippet [
     load-all-snip-at-commit $from_hash
   }
 
-  # Treat as index only if target is strictly digits
-  let target_trim = ($target | str trim)
+  # Exact name match wins so snippets whose names look numeric stay
+  # reachable; unmatched numeric targets fall back to the row index
+  # shown by `ls`.
+  let name = ($target | str trim)
+  let matches = ($snip | where name == $name)
+
+  if ($matches | length) == 1 {
+    return ($matches | first)
+  }
+  if ($matches | length) > 1 {
+    if ($source != "") {
+      let filtered = ($matches | where source == $source)
+      if (($filtered | length) == 1) {
+        return ($filtered | first)
+      }
+    }
+    error make { msg: $"Multiple snippets found with name '($name)'. Use --source to disambiguate." }
+  }
+
+  # No name match: try numeric row index
   let is_index = (try {
-    $target_trim | into int | ignore
+    $name | into int | ignore
     true
   } catch {
     false
   })
   if ($is_index) {
-    let idx = ($target_trim | into int)
+    let idx = ($name | into int)
     if ($idx < 0 or $idx >= ($snip | length)) {
-      error make { msg: $"Index ($target_trim) out of range 0..(($snip | length) - 1)" }
+      error make { msg: $"Index ($name) out of range 0..(($snip | length) - 1)" }
     }
     return ($snip | skip $idx | first)
   }
 
-  # Fallback: interpret as name and match
-  let name = ($target | str trim)
-  let matches = ($snip | where name == $name)
-
-  if ($matches | length) == 0 {
-    error make { msg: $"Snippet '($name)' not found" }
-  } else if ($matches | length) > 1 {
-    if ($source != "") {
-      let filtered = ($matches | where source == $source)
-      if (($filtered | length) == 1) {
-        $filtered | first
-      } else {
-        error make { msg: $"Multiple snippets found with name '($name)'. Use --source to disambiguate." }
-      }
-  } else {
-      error make { msg: $"Multiple snippets found with name '($name)'. Use --source to disambiguate." }
-    }
-  } else {
-    $matches | first
-  }
+  error make { msg: $"Snippet '($name)' not found" }
 }
 
 # Paste snippet command into the REPL buffer and/or clipboard
@@ -362,7 +361,7 @@ export def --env "paste" [
     }
   }
 
-  let clipboard_success = ($actions | any {|a| $a == "clipboard"})
+  let clipboard_success = ("clipboard" in $actions)
   if ($clipboard_success) {
     let summary = ($actions | str join " and ")
     print $"Snippet '($snip.name)' sent to ($summary)."
@@ -440,8 +439,9 @@ export def "run" [
     $snip = (apply-params-to-snippet $snip $selected_params)
   }
 
-  # Pass current library paths to subprocess
-  let lib_dirs = ($env.NU_LIB_DIRS | str join (char record_sep))
+  # Pass current library paths to subprocess. The env var form of
+  # NU_LIB_DIRS is deprecated in favor of the const, so it may be absent.
+  let lib_dirs = ($env.NU_LIB_DIRS? | default [] | str join (char record_sep))
   for $cmd in $snip.commands {
     nu -I $lib_dirs -c $cmd
   }
@@ -571,7 +571,7 @@ export def "show" [
   let snippet = (get-snippet $actual_target --source $source --from-hash $from_hash)
 
   # Parse parameters for display if they exist
-  if ($snippet | columns | any {|c| $c == "parameters"}) {
+  if ("parameters" in $snippet) {
     let parsed_params = (
       $snippet.parameters
       | transpose key values
