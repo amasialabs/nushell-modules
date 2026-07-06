@@ -391,7 +391,7 @@ export def remove-snippet-params [
   if (not $yes) {
     let names_str = ($existing_to_remove | str join ", ")
     let confirm = (input $"Remove parameters: ($names_str)? [y/N]: ")
-    if ($confirm | str downcase) != "y" {
+    if not (($confirm | str trim) in ["y" "Y"]) {
       print "Removal cancelled"
       return
     }
@@ -509,7 +509,7 @@ export def remove-snippet-param-values [
   if (not $yes) {
     let removed_desc = ($actual_removals | each {|r| $"($r.name)=($r.values | str join ',')" } | str join " ")
     let confirm = (input $"Remove parameter values: ($removed_desc)? [y/N]: ")
-    if ($confirm | str downcase) != "y" {
+    if not (($confirm | str trim) in ["y" "Y"]) {
       print "Removal cancelled"
       return
     }

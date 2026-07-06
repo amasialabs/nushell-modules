@@ -372,7 +372,7 @@ export def --env "update" [
       let removed_names = ($removed_params | get key | str join ", ")
       print $"Warning: The following parameters will be removed: ($removed_names)"
       let confirm = (input "Continue? [y/N]: ")
-      if ($confirm | str downcase) != "y" {
+      if not (($confirm | str trim) in ["y" "Y"]) {
         print "Update cancelled"
         return
       }
@@ -465,7 +465,7 @@ export def --env "rm" [
       $"($count) snippets"
     }
     let confirm = (input $"Remove ($names_str)? [y/N]: ")
-    if ($confirm | str downcase) != "y" {
+    if not (($confirm | str trim) in ["y" "Y"]) {
       print "Removal cancelled"
       return
     }
@@ -658,7 +658,7 @@ export def --env "rename" [
   # Ask for confirmation
   if (not $yes) {
     let confirm = (input $"Rename '($trimmed_old)' to '($trimmed_new)' in source '($target_source)'? [y/N]: ")
-    if ($confirm | str downcase) != "y" {
+    if not (($confirm | str trim) in ["y" "Y"]) {
       print "Rename cancelled"
       return
     }

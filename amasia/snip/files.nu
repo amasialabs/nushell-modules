@@ -20,7 +20,7 @@ export def --env "source rm" [
   # Ask for confirmation unless --yes flag is used
   if (not $yes) {
     let confirm = (input $"Remove source '($name)'? [y/N]: ")
-    if ($confirm | str downcase) != "y" {
+    if not (($confirm | str trim) in ["y" "Y"]) {
       print "Removal cancelled"
       return
     }

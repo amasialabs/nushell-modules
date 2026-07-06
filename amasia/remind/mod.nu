@@ -7,6 +7,8 @@
 
 const REMIND_VERSION = "0.1.0"
 
+use ../compat.nu ascii-lower
+
 # Initialize reminders storage
 def --env init-reminders [] {
   if not ("AMASIA_REMINDERS" in $env) {
@@ -16,7 +18,7 @@ def --env init-reminders [] {
 
 # Parse time string (5min, 1h, 30s) to seconds
 def parse-duration [time: string]: nothing -> int {
-  let time_lower = ($time | str downcase)
+  let time_lower = (ascii-lower $time)
 
   if ($time_lower | str ends-with 's') {
     $time_lower | str replace 's' '' | into int

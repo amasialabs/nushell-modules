@@ -3,6 +3,7 @@
 use storage.nu [list-sources snip-source-path]
 use history.nu [get-file-at-commit get-sources-at-commit]
 use params.nu [extract-placeholders select-params-interactive apply-params-to-snippet parse-param-list]
+use ../compat.nu ascii-lower
 
 # Try a single clipboard command and return status
 def try-clipboard-command [text: string, command: string, desc: string, args: list<string> = []] {
@@ -22,7 +23,7 @@ def copy-to-clipboard [text: string] {
     return { success: true, message: "" }
   }
 
-  let os = ($nu.os-info.name | str downcase)
+  let os = (ascii-lower $nu.os-info.name)
   mut last_result = { success: false, message: "" }
 
   if ($os == "macos" and ((which pbcopy) | length) > 0) {
@@ -446,6 +447,9 @@ export def "run" [
   }
 }
 
+# Nu 0.114 added a built-in `run`; keep internal calls bound to this command.
+alias snip-run = run
+
 # Select snippet interactively with fzf
 export def "pick" [
   --clipboard(-c),  # copy selected snippet to clipboard
@@ -526,9 +530,9 @@ export def "pick" [
 
   if $run {
     if $interactive {
-      run $selected_name --source $selected_source --params $params --interactive
+      snip-run $selected_name --source $selected_source --params $params --interactive
     } else {
-      run $selected_name --source $selected_source --params $params
+      snip-run $selected_name --source $selected_source --params $params
     }
   } else if $clipboard {
     if $interactive {

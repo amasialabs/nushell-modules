@@ -1,10 +1,11 @@
 # amasia/snip/mod.nu - snip module
 
 # Version constant
-const SNIP_VERSION = "0.5.20"
+const SNIP_VERSION = "0.5.21"
 
 # Export storage helpers
 use storage.nu [list-sources snip-source-path]
+use ../compat.nu ascii-lower
 
 # Export file management commands
 use files.nu
@@ -13,6 +14,9 @@ export use files.nu ["source rm" "source ls" "source new"]
 # Export snippet runner commands
 use runner.nu 
 export use runner.nu ["ls" "run" "show" "paste" "pick" "prepare"]
+
+# Nu 0.114 added a built-in `run`; keep internal dispatch bound to snip's run.
+alias snip-run = run
 
 # Export config command
 use conf.nu
@@ -317,7 +321,7 @@ def parse-paste-args [args: list<string>] {
 
 # Core dispatcher shared by exported and global snip commands
 def snip-dispatch [subcommand: string = "ls", args: list<string> = []] {
-  let cmd = ($subcommand | str trim | str downcase)
+  let cmd = (ascii-lower ($subcommand | str trim))
   let rest = $args
   let stdin_input = $in
 
@@ -372,23 +376,23 @@ def snip-dispatch [subcommand: string = "ls", args: list<string> = []] {
 
     if $use_stdin {
       if (not $has_source) and (not $has_from) {
-        $stdin_input | run
+        $stdin_input | snip-run
       } else if (not $has_source) and $has_from {
-        $stdin_input | run --from-hash $parsed.from_hash
+        $stdin_input | snip-run --from-hash $parsed.from_hash
       } else if $has_source and (not $has_from) {
-        $stdin_input | run --source $parsed.source
+        $stdin_input | snip-run --source $parsed.source
       } else {
-        $stdin_input | run --source $parsed.source --from-hash $parsed.from_hash
+        $stdin_input | snip-run --source $parsed.source --from-hash $parsed.from_hash
       }
     } else {
       if (not $has_source) and (not $has_from) {
-        run $parsed.target
+        snip-run $parsed.target
       } else if (not $has_source) and $has_from {
-        run $parsed.target --from-hash $parsed.from_hash
+        snip-run $parsed.target --from-hash $parsed.from_hash
       } else if $has_source and (not $has_from) {
-        run $parsed.target --source $parsed.source
+        snip-run $parsed.target --source $parsed.source
       } else {
-        run $parsed.target --source $parsed.source --from-hash $parsed.from_hash
+        snip-run $parsed.target --source $parsed.source --from-hash $parsed.from_hash
       }
     }
   } else if ($cmd == "paste") {
