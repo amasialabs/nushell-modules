@@ -406,7 +406,7 @@ export def "prepare" [
 }
 
 # Execute a snippet by name
-export def "run" [
+export def "run-snippet" [
   target?: string@"nu-complete snip names",           # snip name or row index (optional, can be piped)
   --source: string@"nu-complete snip sources" = "",   # disambiguate when names collide
   --from-hash: string = "",  # load snippets from a specific commit hash
@@ -456,9 +456,6 @@ export def "run" [
     nu -I $lib_dirs -c ($prelude + (char nl) + $cmd)
   }
 }
-
-# Nu 0.114 added a built-in `run`; keep internal calls bound to this command.
-alias snip-run = run
 
 # Select snippet interactively with fzf
 export def "pick" [
@@ -540,9 +537,9 @@ export def "pick" [
 
   if $run {
     if $interactive {
-      snip-run $selected_name --source $selected_source --params $params --interactive
+      run-snippet $selected_name --source $selected_source --params $params --interactive
     } else {
-      snip-run $selected_name --source $selected_source --params $params
+      run-snippet $selected_name --source $selected_source --params $params
     }
   } else if $clipboard {
     if $interactive {

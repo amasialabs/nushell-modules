@@ -1,7 +1,7 @@
 # amasia/snip/mod.nu - snip module
 
 # Version constant
-const SNIP_VERSION = "0.5.23"
+const SNIP_VERSION = "0.5.24"
 
 # Export storage helpers
 use storage.nu [list-sources snip-source-path]
@@ -13,10 +13,8 @@ export use files.nu ["source rm" "source ls" "source new"]
 
 # Export snippet runner commands
 use runner.nu 
-export use runner.nu ["ls" "run" "show" "paste" "pick" "prepare"]
-
-# Nu 0.114 added a built-in `run`; keep internal dispatch bound to snip's run.
-alias snip-run = run
+use runner.nu ["run-snippet"]
+export use runner.nu ["ls" "show" "paste" "pick" "prepare"]
 
 # Export config command
 use conf.nu
@@ -369,7 +367,7 @@ def snip-dispatch [subcommand: string = "ls", args: list<string> = []] {
     $stdin_input | show $parsed.target --source $parsed.source --from-hash $parsed.from_hash
   } else if ($cmd == "run") {
     let parsed = (parse-runshow-args $rest)
-    $stdin_input | snip-run $parsed.target --source $parsed.source --from-hash $parsed.from_hash
+    $stdin_input | run-snippet $parsed.target --source $parsed.source --from-hash $parsed.from_hash
   } else if ($cmd == "paste") {
     let parsed = (parse-paste-args $rest)
     if $parsed.clipboard {
