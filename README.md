@@ -9,25 +9,31 @@ A collection of modules for [Nushell](https://www.nushell.sh/)
 
 ## Installation
 
-Install all modules with one command:
+The modules are tested on Nushell 0.104.0, 0.117.0 and 0.118.0. The installer requires Git. Run this command to install or update both modules.
 
 ```nu
 # One-line install for all modules
 http get https://raw.githubusercontent.com/amasialabs/nushell-modules/main/install.nu | nu -c $in
 ```
 
+Restart Nushell after installation. Alternatively, run the `source` line printed by the installer as a separate command in your current shell. The generated config already loads both modules.
+
 ```nu
-# Source the config (or restart your shell)
-source "~/.amasia/nushell/config.nu"
-
-# Load modules
-use amasia/snip
-use amasia/remind
-
 # Verify installation
 snip --version
 remind --version
 ```
+
+Updating requires a clean `main` checkout in `~/.amasia/nushell/modules` with the expected origin. The installer uses a fast-forward merge and stops if there are local changes or divergent commits. It preserves customized settings in `~/.amasia/nushell/config.nu`.
+
+### Upgrading to Nushell 0.118
+
+Ordinary snippet files need no conversion. Snip runs your commands with the current Nu executable, so check stored commands against the [0.118.0 release notes](https://www.nushell.sh/blog/2026-12-19-nushell_v0_118_0.html). In 0.118, `3..1` is empty. Use `1..3 | reverse` for a countdown. CSV and TSV columns now default to strings. Convert numeric columns explicitly if you use them for sorting or arithmetic.
+
+### Testing a checkout
+
+Run `nu -n tests/run.nu` from the project root with Git available. Each file runs in its own temporary home and data directory. The installer tests clone a local fixture. Clipboard and notification tests use temporary executables. To run a subset, pass file names, for example `nu -n tests/run.nu history_test.nu params_test.nu`.
+
 ---
 
 # Snip
@@ -49,10 +55,7 @@ https://github.com/user-attachments/assets/be3860d3-949f-4b6c-a778-de2ff3453497
 
 ## Quick Start
 
-```nu
-# Do not forget to add alias for quick access
-use amasia/snip; alias snipx = snip pick -r
-```
+The installer defines `snipx` for quick access if that name is available. For a manual checkout, run `use ./amasia/snip` and optionally `alias snipx = snip pick -r` from the repository root.
 
 ### Your First Snippet
 
@@ -67,11 +70,12 @@ snip run hello
 
 # List all snippets
 snip ls
-╭───┬─────────┬────────────────────────────┬─────────╮
-│ # │  name   │         commands           │ source  │
-├───┼─────────┼────────────────────────────┼─────────┤
-│ 0 │ hello   │ ["echo 'Hello, Nushell!'"] │ default │
-╰───┴─────────┴────────────────────────────┴─────────╯
+╭───┬─────────────┬─────────┬────────────────────────────╮
+│ # │ name        │ source  │ commands                   │
+├───┼─────────────┼─────────┼────────────────────────────┤
+│ 0 │ hello-world │ default │ ["print 'Hello, world!'"]  │
+│ 1 │ hello       │ default │ ["echo 'Hello, Nushell!'"] │
+╰───┴─────────────┴─────────┴────────────────────────────╯
 ```
 
 ## Core Commands
@@ -144,7 +148,7 @@ snip paste deploy         # → command line buffer
 snip paste deploy -c       # → clipboard only
 
 # Interactive selection with fzf (requires fzf installed)
-snip pick                              # select from all snippets, return name
+snip pick                              # paste selected commands into the REPL
 snip pick -c                           # select and copy to clipboard
 snip pick -r                           # select and run immediately
 snip pick --source work                # select only from a specific source
@@ -153,6 +157,10 @@ snip | where source == "work" | snip pick  # filter then select
 # Quick interactive run (alias installed automatically)
 snipx                                  # alias for snip pick -r
 ```
+
+A name takes precedence over a zero-based row index from the full `snip ls` table. Only decimal digits can select a row. Use `--source` to require an exact source match, including for an index. For names starting with a dash, use `snip run "-example"` or, on recent Nu versions, `snip run -- -example`.
+
+An empty list piped to `snip pick` does nothing. Pressing Esc in either fzf menu cancels the operation and returns control to the caller. If no entry matches, the menu also returns without running a command.
 
 ### Working with Sources
 
@@ -196,8 +204,14 @@ snip params add svc-logs service=web-server service=api-gateway service=auth-ser
 snip params add docker-ps status=Running status=Exited
 
 # Add parameter values with descriptions (shown in fzf selection)
+snip new get-ssh-key "{{{key}}}"
+snip new deploy-env "print {{{env}}}"
 snip params add get-ssh-key key=id_ed25519#"Main SSH key" key=id_rsa#"Backup key"
 snip params add deploy-env env=production#"Live environment" env=staging#"Test environment"
+
+# Escape a literal # in a value. Later # characters belong to the description.
+snip params add deploy-env 'env=test\#2#Ticket #123'
+snip params rm deploy-env 'env=test\#2' --yes
 
 # View stored parameters
 snip params ls svc-logs
@@ -231,6 +245,11 @@ snip run svc-logs
 snip run svc-logs -i
 snip paste docker-ps -i
 
+# Supply values directly, including when stdin is not a terminal
+snip run svc-logs --params {service: api-gateway}
+snip -r svc-logs --params {service: web-server}
+snip prepare svc-logs --params {service: auth-service}
+
 # Remove specific parameter values
 snip params rm svc-logs service=web-server
 snip params rm svc-logs service=api-gateway service=auth-service
@@ -247,7 +266,7 @@ snip params rm docker-ps status
 
 **Interactive-only parameters with `:i` modifier:**
 
-For parameters that should always require manual input (never use stored values):
+Use `:i` for keys that must never use stored options. If a key occurs with and without `:i`, both occurrences use the same interactive value. An explicit `--params` entry takes precedence over prompting, including with `-i`.
 
 ```bash
 # Create snippet with interactive-only parameter
@@ -272,9 +291,18 @@ snip run docker-exec
 **Parameter workflow:**
 1. Create snippet with `{{{param}}}` or `{{{param:i}}}` placeholders
 2. Add parameter values with `snip params add name key=value` (only for non-`:i` params)
-3. Run snippet - fzf shows stored values, `:i` params always prompt for input
-4. Use `-i` flag to force all parameters to prompt interactively
-5. Press ESC to cancel or select/enter a value to execute
+3. Supply values with `--params` or choose them interactively. Use `-i` to skip stored options for any missing keys.
+4. Press Esc in fzf to cancel or select a value to continue.
+
+**Passing data to commands**
+
+Snip substitutes each placeholder in the original template once. A value containing `{{{other}}}` stays unchanged. Values are inserted as literal **Nu source code**, so only run templates and substitutions you trust. To pass a string containing spaces or quotes as a single argument, serialize the value with `to nuon` and use a standalone, unquoted placeholder.
+
+```nu
+snip new welcome 'print {{{person}}}'
+let person = 'Jane "JJ" Doe'
+snip run welcome --params {person: ($person | to nuon)}
+```
 
 ### Composing Snippets
 
@@ -316,14 +344,14 @@ snip params add get-ssh-key key=id_ed25519 key=id_rsa
 snip params add copy-pass pass-path=servers/production pass-path=servers/staging
 
 # Simple composition - run one snippet, prepare another
-r#'use amasia/snip; snip run copy-pass; et $"(snip prepare get-login-server)"'# | snip update ssh-et
+r#'use amasia/snip; let server = (snip prepare get-login-server); if $server != null { et $server }'# | snip new ssh-et
 
-# Note: copy-pass uses `run` (executes and copies to clipboard)
-#       get-login-server uses `prepare` (returns text for substitution)
-snip run ssh-et  # Password already in clipboard, just connect
+# copy-pass uses run. get-login-server uses prepare to return text.
+snip run copy-pass
+snip run ssh-et
 
 # Complex composition - combine multiple snippets with variables
-r#'use amasia/snip; let sshkey = (snip prepare get-ssh-key); let loginServer = (snip prepare get-login-server); et --ssh-option=$"IdentityFile=~/.ssh/($sshkey)" ($loginServer)'# | snip update ssh-et-key
+r#'use amasia/snip; let sshkey = (snip prepare get-ssh-key); let server = (snip prepare get-login-server); if $sshkey != null and $server != null { et --ssh-option=$"IdentityFile=~/.ssh/($sshkey)" $server }'# | snip new ssh-et-key
 
 # Now run - parameters are selected interactively via fzf
 snip run ssh-et-key
@@ -331,18 +359,17 @@ snip run ssh-et-key
 # Advanced composition with conditional logic, timing, and null handling
 r#'timeit {
   use amasia/snip;
-  snip run copy-pass;
   let sshkey = (snip prepare get-ssh-key);
   let loginServer = (snip prepare get-login-server);
-  if $sshkey != null {
+  if $loginServer != null and $sshkey != null {
     et --ssh-option=$"IdentityFile=~/.ssh/($sshkey)" ($loginServer)
   } else if $loginServer != null {
     et $loginServer
   }
-}'# | snip update ssh-et-all
+}'# | snip new ssh-et-all
 
-# This version handles ESC cancellation gracefully - if user cancels key selection,
-# connects without custom key; if both cancelled, doesn't connect
+# Cancel key selection to connect without a custom key.
+# Cancel server selection to skip the connection entirely.
 snip run ssh-et-all
 ```
 
@@ -383,7 +410,7 @@ snip ls | where name =~ "deploy" | each {|s| snip show $s.name }
 
 ### Git History
 
-Every change is automatically tracked in Git:
+When Git is available, Snip creates a local repository and commits only the source files changed by each command. Unrelated staged files remain staged. A staged edit to a selected source blocks the write. Git history includes old commands and stored parameter values, even after removal. Keep secrets out of snippet files.
 
 ```bash
 # View history
@@ -392,7 +419,7 @@ snip history
 │ # │  hash   │           date            │         message            │
 ├───┼─────────┼───────────────────────────┼────────────────────────────┤
 │ 0 │ a3c4d5f │ 2025-09-24 15:30:00 +0400 │ Update snippet: deploy     │
-│ 1 │ b2e3f6g │ 2025-09-24 15:25:00 +0400 │ Add snippet: deploy in     │
+│ 1 │ b2e3f6a │ 2025-09-24 15:25:00 +0400 │ Add snippet: deploy in     │
 │   │         │                           │ default                    │
 │ 2 │ c1d2e3f │ 2025-09-24 15:20:00 +0400 │ Initial commit: existing   │
 │   │         │                           │ snippets                   │
@@ -401,11 +428,11 @@ snip history
 # Limit history output
 snip history --limit 10
 
-# View snippets from a specific commit
-snip ls --from-hash b2e3f6g
+# Historical rows carry a resolved from_hash for selection and execution
+snip ls --from-hash HEAD~1 | snip pick -r
 
 # Run a snippet as it was at a specific commit
-snip run deploy --from-hash b2e3f6g
+snip run deploy --from-hash HEAD~1
 
 # Show snippet details from history
 snip show deploy --from-hash c1d2e3f
@@ -424,6 +451,10 @@ snip history revert a3c4d5f
 # Revert with custom message
 snip history revert a3c4d5f --message "Restore working deployment scripts"
 ```
+
+`snip history revert` creates a new commit after checking the entire snapshot. First commit or move any modified, staged, untracked or ignored source files. A dirty source, invalid snapshot or symbolic link blocks restoration. Restoring an identical snapshot leaves the files and Git history unchanged.
+
+Git may hide local edits to paths marked `assume-unchanged` or `skip-worktree`. Snip refuses to write those paths. Use `git -C (snip config | get paths.snip_dir) ls-files -v` to inspect their flags.
 
 ### Configuration
 
@@ -470,14 +501,15 @@ snip ls
 ### Command Flags
 
 - `--run / -r` - Shorthand for run subcommand (global flag, e.g., `snip -r deploy`)
-- `--source <name>` - Specify a source file (for new, update, run, show, paste)
+- `--source <name>` - Require a source for new, update, rename, rm, run, show, prepare, paste, pick or params
 - Flags may appear before or after positional commands (Nushell parses flags anywhere), e.g., `snip new demo --source work "echo hi"` or `snip new demo "echo hi" --source work`.
 - `--description <text>` - Add description (for new, update)
 - `--clipboard / -c` - Copy to clipboard (for paste, pick)
 - `--run / -r` - Run snippet immediately (for pick subcommand)
-- `--interactive / -i` - Force interactive input for all parameters, ignoring stored values (for run, paste, pick)
+- `--params <record>` - Provide placeholder values for run, prepare, paste or pick
+- `--interactive / -i` - Skip stored options for missing values in run, prepare, paste or pick
 - `--limit <n>` - Limit output rows (for history)
-- `--from-hash <hash>` - Load snippets from a specific commit (for ls, show, run, paste, source ls)
+- `--from-hash <hash>` - Load a Git revision for ls, show, run, prepare, paste or source ls
 
 ## Tips & Tricks
 
@@ -498,33 +530,24 @@ snip new build --source myproject "cargo build --release"
 ```
 
 ### 3. Multi-Command Workflows
-```bash
-# Complex deployment
-snip new deploy-full [
-  "git stash"
-  "git pull origin main"
-  "git stash pop"
-  "docker-compose down"
-  "docker-compose build"
-  "docker-compose up -d"
-  "docker-compose logs -f"
-]
 
-# Secure SSH with password manager
-snip new ssh-secure [
-  "pass -c 'servers/production/admin'"  # Copy password to clipboard
-  "env LANG=en_US.UTF-8 ssh -o PreferredAuthentications=password admin@server.example.com"
-  "'' | pbcopy"  # Clear clipboard after login
-]
+`snip run` starts a separate Nu process for each command in a list and stops on failure. Variables, imports and changes of directory do not carry over between processes. Both `const NU_LIB_DIRS` at import time and the current `$env.NU_LIB_DIRS` contribute to the child library path.
+
+```nu
+# These commands are independent.
+snip new checks ["cargo fmt --check" "cargo test"]
+
+# Keep dependent statements together in a single command.
+snip new project-name 'let project = ($env.PWD | path basename); print $project'
 ```
 
 ### 4. Filter and Execute
 ```bash
 # Run all test-related snippets
-snip ls | where name =~ "test" | each { |it| snip run $it.name }
+snip ls | where name =~ "test" | each { |it| snip run $it.name --source $it.source }
 
-# Copy all work snippets to clipboard
-snip ls | where source == "work" | each { |it| snip paste $it.name -c }
+# Choose one work snippet to copy
+snip ls | where source == "work" | snip pick -c
 ```
 
 ## Data Storage
@@ -537,6 +560,10 @@ All snippet data is stored in:
 ├── work.nuon       # Work snippets (example)
 └── *.nuon          # Other source files
 ```
+
+Each source is a regular file containing a NUON list. Empty and whitespace-only files represent empty lists. A snippet needs a nonempty name and a list of command strings. Within a source, names must be unique after trimming. Unknown fields are preserved when editing. Source filenames are case-sensitive in the CLI, even on a case-insensitive filesystem.
+
+Writers use a short-lived `.snip.lock` directory and check the original contents again after any prompt. If another writer changed the file, refresh the list and retry. If an interrupted writer left a lock, verify no writes are in progress before removing the empty lock directory.
 
 ## Troubleshooting
 
@@ -553,18 +580,14 @@ All snippet data is stored in:
 
 2. **Git history is not working**
    ```bash
-   # Check if Git is installed
-   which git
-
-   # Reinitialize if needed
-   cd ~/.amasia/nushell/data/snip
-   git init
+   snip config | get git
+   git -C (snip config | get paths.snip_dir) status --short --ignored
    ```
 
 3. **Clipboard paste is not working**
    - **macOS**: Ensure `pbcopy` is available
    - **Linux**: Install `xclip` or `wl-clipboard`
-   - **Windows**: Uses built-in clipboard
+   - **Windows**: Snip looks for `clip.exe` or an external `clip`
 
 4. **Snippet with spaces in commands**
    ```bash
@@ -577,12 +600,7 @@ All snippet data is stored in:
 
 ## Why Git History?
 
-Every change to your snippets is automatically committed to a local Git repository. This provides:
-
-- **Safety**: Never lose a snippet accidentally
-- **History**: See when and what changed
-- **Recovery**: Restore deleted or modified snippets
-- **Collaboration**: Share your snippets repo with your team
+The local Git repository lets you inspect recent changes and restore a deleted or modified snippet. Keep an independent backup of the directory, including any uncommitted changes. Review the full history for private data before sharing a repository.
 
 ```bash
 # View what changed recently
@@ -638,15 +656,9 @@ remind
 
 ## How Notifications Work
 
-### macOS
-Uses `osascript` for native notifications (built-in).
+`remind at` uses the requested local time on the next applicable calendar date, including across changes of UTC offset. `remind in` waits for a fixed duration. The shell must stay open for the background job to run.
 
-### Linux
-Tries `notify-send` (requires desktop environment with D-Bus):
-
-### Fallback (not recommended)
-Uses `echo` for fallback notifications.
-Prints a colored message to terminal:
+On macOS the module uses `osascript`. On Linux it tries `notify-send`. If the utility is missing or exits unsuccessfully, the job prints the title and message in the terminal.
 ```
 Reminder: Zoom call!
 ```

@@ -1,17 +1,17 @@
 # Repository Guidelines
 
 ## Project Structure & Module Organization
-Amasia is a Nushell module distributed as plain .nu scripts. `mod.nu` re-exports the `snip` submodule, but contributors typically load `use amasia/snip` so commands are available directly as `snip ...`. The `snip/` directory contains `files.nu` (source listing/removal/creation), `storage.nu` (directory scanning + persistence), `editor.nu` (snippet creation helpers), `runner.nu` (list/run/clipboard flows), and its own `mod.nu` for CLI dispatch. IDE settings under `.idea/` are optional; avoid storing secrets there. When you add new behaviour, group helpers beside the module that calls them to keep load order predictable.
+Amasia is distributed as plain .nu scripts. `amasia/mod.nu` re-exports `snip` and `remind`. Contributors typically load `use ./amasia/snip` to call `snip ...` directly. Inside `amasia/snip/`, `storage.nu` handles files and NUON validation, `catalog.nu` resolves names and indexes, and `history.nu` coordinates writes and Git snapshots. The CLI in `mod.nu` uses `editor.nu`, `files.nu`, `params.nu`, `runner.nu`, `completions.nu` and `conf.nu`. External tool selection lives in `tools.nu`. Keep helpers beside their callers and keep secrets out of IDE settings.
 
 ## Build, Test, and Development Commands
-Run everything inside Nushell >=0.85. Helpful commands while iterating:
+Use Nushell for development. The tested versions are 0.104.0, 0.117.0 and 0.118.0. Run the suite with `nu -n tests/run.nu`. For manual checks, set `AMASIA_NU_DATA_DIR` to a temporary directory before importing the module.
 ```
 nu -c 'use ./amasia/snip; snip source new mypack'                # create a new source file
 nu -c 'use ./amasia/snip; snip source ls'                        # list all source files
-nu -c 'use ./amasia/snip; snip new greet "echo hi"'              # add a snippet to default source
+nu -c 'use ./amasia/snip; snip new greet "echo hi" --source mypack'
 nu -c 'use ./amasia/snip; snip ls'                               # list merged snippets
-nu -c 'use ./amasia/snip; snip run demo --source mypack'         # execute a snippet from specific source
-nu -c 'use ./amasia/snip; snip rm demo'                          # remove a snippet
+nu -c 'use ./amasia/snip; snip run greet --source mypack'
+nu -c 'use ./amasia/snip; snip rm greet --source mypack'
 ```
 When touching persistence, sources are automatically discovered by scanning the directory. The default pack at `($nu.home-dir | path join ".amasia" "nushell" "data" "snip" "default.nuon")` will be recreated automatically if you remove it. All `.nuon` files in the snip directory are treated as sources.
 
@@ -19,7 +19,7 @@ When touching persistence, sources are automatically discovered by scanning the 
 Follow two-space indentation, blank lines between defs, and trailing commas avoided. Functions and commands stay in kebab-case (`parse-target-args`) or quoted multi-word commands (`"source new"`). Keep exports explicit via `export use` and name new modules after their folder. Prefer descriptive `#` comments only where flow is non-obvious, mirroring the existing files.
 
 ## Testing Guidelines
-There is no automated harness yet; rely on Nushell sessions. Create throwaway snippet fixtures in `/tmp` and register them with `source new`. Verify list/search/run paths as shown above and cover both clipboard-enabled and fallback scenarios by running on macOS/Linux if possible. When adding tests in the future, place them under a `tests/` directory and name cases `<feature>_*.nu`. Document manual checks in the PR description.
+Put regression cases in `tests/<feature>_test.nu`. Run them through `nu -n tests/run.nu`, which isolates HOME, snippet storage and Git configuration for every file. For a subset, run `nu -n tests/run.nu storage_test.nu history_test.nu`. Verify real interactive paths separately in a temporary profile and document manual checks in the PR description.
 
 ## Commit & Pull Request Guidelines
 Follow Conventional Commits (`feat:`, `fix:`, `chore:`) with short, imperative subjects; add scope when helpful (`feat(snip):`). Include relevant module context in the body (e.g., `snip/runner`). Force-push only when cleaning up your own branch. Pull requests should describe motivation, outline command outputs observed in manual tests, flag changes to storage format, and link any issue or discussion. Attach before/after screenshots or transcript snippets when behaviour is user-facing.

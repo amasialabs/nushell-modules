@@ -1,82 +1,44 @@
-# amasia/snip/files.nu - file management commands
+use storage.nu [ensure-snip-paths list-sources snip-source-path validate-source-name read-source-text]
+use history.nu [commit-changes get-sources-at-commit]
+use completions.nu "nu-complete snip sources"
 
-use storage.nu [list-sources save-snip-sources snip-source-path snip-default-name]
-use history.nu [commit-changes init-git-repo get-sources-at-commit]
-
-# Remove a source file by name
-export def --env "source rm" [
-  name: string@"nu-complete snip sources",        # source name to remove
-  --yes(-y)                                        # skip confirmation prompt
+# Remove a source file by name.
+export def "source rm" [
+  name: string@"nu-complete snip sources"
+  --yes(-y)  # Skip confirmation
 ] {
-  if ($name == "default") {
-    error make { msg: "Cannot remove the default source" }
+  let stem = (validate-source-name $name)
+  let path = (snip-source-path $stem)
+  let default = (ensure-snip-paths | get default_file)
+  if ($path | path expand) == ($default | path expand) {
+    error make {msg: "Cannot remove the default source"}
   }
-
-  let source_path = (snip-source-path $name)
-  if not ($source_path | path exists) {
-    error make { msg: $"Source '($name)' not found" }
+  let before = (read-source-text $path)
+  if $before == null { error make {msg: $"Source '($stem)' not found"} }
+  if not $yes {
+    let reply = (input $"Remove source '($stem)'? [y/N]: ")
+    if ($reply | str trim) not-in [y Y] { print "Removal cancelled"; return }
   }
-
-  # Ask for confirmation unless --yes flag is used
-  if (not $yes) {
-    let confirm = (input $"Remove source '($name)'? [y/N]: ")
-    if not (($confirm | str trim) in ["y" "Y"]) {
-      print "Removal cancelled"
-      return
-    }
-  }
-
-  rm $source_path
-
-  # Commit the change
-  commit-changes $"Remove source: ($name)"
-
-  print $"Removed source '($name)'"
+  commit-changes $"Remove source: ($stem)" [{path: $path before: $before after: null}]
+  print $"Removed source '($stem)'"
 }
 
-# Create a new snippets file (empty list) with a given name
-export def --env "source new" [
-  name: string
-] {
-  let stem = ($name | into string | str trim)
-  if ($stem | str length) == 0 {
-    error make { msg: "Name must not be empty" }
+# Create a new, empty source file.
+export def "source new" [name: string] {
+  let stem = (validate-source-name $name)
+  ensure-snip-paths | ignore
+  let path = (snip-source-path $stem)
+  if ($path | path exists) {
+    error make {msg: $"Source '($stem)' already exists at ($path)"}
   }
-  if ($stem == "default") {
-    error make { msg: "'default' source already exists" }
-  }
-
-  let target_path = (snip-source-path $stem)
-  if ($target_path | path exists) {
-    error make { msg: $"Source '($stem)' already exists at ($target_path)" }
-  }
-
-  let parent = ($target_path | path dirname)
-  if not ($parent | path exists) {
-    mkdir $parent
-  }
-
-  # Write empty relaxed NuON list
-  "[]
-" | save -f --raw $target_path
-
-  # Commit the change
-  commit-changes $"Add source: ($stem)"
-
-  print $"Created snip source '($stem)' at '($target_path)'."
+  commit-changes $"Add source: ($stem)" [{path: $path before: null after: "[]\n"}]
+  print $"Created snip source '($stem)' at '($path)'."
 }
 
-# List configured snip sources
-export def --env "source ls" [
-  --from-hash: string = ""  # load sources from a specific commit hash
+# List available sources.
+export def "source ls" [
+  --from-hash: string = ""  # Read sources at a Git revision
 ] {
-  let sources = if ($from_hash | is-empty) {
-    list-sources
-  } else {
-    get-sources-at-commit $from_hash
-  }
-
-  $sources
-  | select name
-  | rename source
+  let sources = if $from_hash == "" { list-sources } else { get-sources-at-commit $from_hash }
+  $sources | each {|s| {source: $s.name} }
 }
